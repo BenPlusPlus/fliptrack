@@ -5,7 +5,7 @@ WORKDIR /app
 # Node 25+ no longer bundles corepack, so install pnpm with npm.
 # Keep in sync with "packageManager" in package.json (Renovate bumps both).
 # renovate: datasource=npm depName=pnpm
-ARG PNPM_VERSION=12.23.0
+ARG PNPM_VERSION=12.24.0
 RUN npm install -g pnpm@${PNPM_VERSION}
 
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
