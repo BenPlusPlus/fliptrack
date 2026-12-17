@@ -1,10 +1,10 @@
 import './load-dev-env.ts'
 
-import * as http from 'node:http'
+import { serve } from 'remix/node-fetch-server'
 
-import { createApp } from './app/router.ts'
+import { assetServer } from './app/assets.ts'
 import { migrateAppDatabase } from './app/data/db.ts'
-import { createAppRequestListener } from './app/http.ts'
+import { createApp } from './app/router.ts'
 
 const port = process.env.PORT ? Number.parseInt(process.env.PORT, 10) : 44100
 const hmrProxyPort = process.env.HMR_PROXY_PORT
@@ -28,8 +28,12 @@ const { router, db } = createApp({
 
 await migrateAppDatabase(db)
 
-const server = http.createServer(
-  createAppRequestListener(async (request) => {
+// Railway (and the HMR proxy) terminate TLS in front of Node. CSRF compares
+// Origin to request.url, so trust X-Forwarded-* the same way createAppRequestListener does.
+const server = await serve({
+  port,
+  trustProxy: true,
+  async fetch(request) {
     try {
       return await router.fetch(request)
     } catch (error) {
@@ -38,30 +42,54 @@ const server = http.createServer(
       }
       return new Response('Internal Server Error', { status: 500 })
     }
-  }),
-)
-
-server.listen(port, () => {
-  if (process.env.REMIX_NODE_HMR) {
-    import('remix/node-hmr/runtime').then((nodeHmr) => nodeHmr.emitServerReady())
-  }
-
-  console.log(`Server listening on http://localhost:${hmrProxyPort ?? port}`)
+  },
 })
+
+if (process.env.REMIX_NODE_HMR) {
+  let nodeHmr = await import('remix/node-hmr/runtime')
+  nodeHmr.emitServerReady()
+}
+
+console.log(`Server listening on http://localhost:${hmrProxyPort ?? server.port}`)
 
 let shuttingDown = false
 
-function shutdown() {
+async function shutdown() {
   if (shuttingDown) {
+    await server.stop(true)
     return
   }
 
   shuttingDown = true
-  server.close(() => {
-    void db.close().finally(() => process.exit(0))
-  })
-  server.closeAllConnections()
+
+  // Local dev leaves NODE_ENV unset. Drain only in production so Ctrl+C stays immediate.
+  if (process.env.NODE_ENV === 'production') {
+    let timeout = setTimeout(() => {
+      console.warn('Closing remaining server connections after 30 seconds')
+      void server.stop(true)
+    }, 30_000)
+    timeout.unref()
+
+    await server.stop()
+    clearTimeout(timeout)
+  } else {
+    await server.stop(true)
+  }
+
+  try {
+    await db.close()
+    await assetServer.close()
+  } catch (error) {
+    console.error(error)
+    process.exit(1)
+  }
+
+  process.exit(0)
 }
 
-process.on('SIGINT', shutdown)
-process.on('SIGTERM', shutdown)
+process.on('SIGINT', () => {
+  void shutdown()
+})
+process.on('SIGTERM', () => {
+  void shutdown()
+})
